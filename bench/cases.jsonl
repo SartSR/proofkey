@@ -57,3 +57,9 @@
 {"lang": "pl", "no_diacritics": true, "input": "dzien dobry, jak sie masz?", "expected": ["dzien dobry, jak sie masz?", "Dzien dobry, jak sie masz?", "dzień dobry, jak się masz?", "Dzień dobry, jak się masz?"]}
 {"lang": "pl", "no_diacritics": true, "input": "czesc, mozesz mi wyslac ten plik?", "expected": ["czesc, mozesz mi wyslac ten plik?", "Czesc, mozesz mi wyslac ten plik?", "cześć, możesz mi wysłać ten plik?", "Cześć, możesz mi wysłać ten plik?"]}
 {"lang": "pl", "no_diacritics": true, "input": "nie wiem czy zdaze dzisiaj", "expected": ["nie wiem, czy zdaze dzisiaj", "Nie wiem, czy zdaze dzisiaj", "nie wiem, czy zdążę dzisiaj", "Nie wiem, czy zdążę dzisiaj"]}
+{"input": "I saw the wrng msg in the chat", "expected": ["I saw the wrong msg in the chat"]}
+{"input": "The reprot is redy, please check my messag", "expected": ["The report is ready, please check my message"]}
+{"input": "thx, will do asap", "expected": ["thx, will do asap", "Thx, will do asap", "thx, will do ASAP", "Thx, will do ASAP"]}
+{"input": "pls send the doc when u can", "expected": ["pls send the doc when u can", "Pls send the doc when u can"]}
+{"lang": "pl", "input": "Nie dostałem twojej wiadomsci", "expected": ["Nie dostałem twojej wiadomości", "Nie dostałem Twojej wiadomości"]}
+{"lang": "pl", "input": "nwm, zobacze jutro", "expected": ["nwm, zobaczę jutro", "Nwm, zobaczę jutro"]}

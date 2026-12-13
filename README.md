@@ -118,7 +118,7 @@ You can switch the model for the current session from the menu bar.
 
 ## Choosing a model
 
-`bench/run_bench.py` runs the real pipeline (language detection + prompt + validation) over `bench/cases.jsonl` (32 English and 27 Polish cases). It reports per model and language:
+`bench/run_bench.py` runs the real pipeline (language detection + prompt + validation) over `bench/cases.jsonl` (36 English and 29 Polish cases). It reports per model and language:
 
 - **accuracy** — output matches one of the accepted answers;
 - **clean kept** — already-correct inputs left untouched;
@@ -138,12 +138,14 @@ The default model with language detection:
 
 | Language | Accuracy | Clean kept | Lang ok | Avg | p95 |
 |---|---|---|---|---|---|
-| English | 32/32 | 8/9 | 36/37¹ | 0.32 s | 0.49 s |
-| Polish | 27/27 | 6/6 | 32/32 | 0.45 s | 0.83 s |
+| English | 36/36 | 10/11 | 40/41¹ | 0.36 s | 0.61 s |
+| Polish | 29/29 | 6/6 | 34/34 | 0.49 s | 0.96 s |
 
 ¹ The single "miss" is a Ukrainian line in the English set. It is correctly detected as `uk` and skipped.
 
-Model comparison, English (32 cases):
+Only well-known chat shorthand (`btw`, `pls`, `u`, `thx`, `msg`, `asap`; `spoko`, `nwm` in Polish) is kept as typed. Words that merely look like shorthand (`wrng`, `messag`) are treated as typos and fixed: a stray correction is cheaper than a missed error.
+
+Model comparison, English (first 32 cases, before the shorthand rule):
 
 | Model | Size | Accuracy | Clean kept | Avg | p95 |
 |---|---|---|---|---|---|

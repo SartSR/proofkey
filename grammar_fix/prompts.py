@@ -14,7 +14,8 @@ Fix only spelling, grammar, punctuation and capitalization errors.
 Rules:
 - Reply with ONLY the corrected text. No explanations, no quotes, no prefixes.
 - Keep the meaning, wording, tone and style. Do not rephrase, shorten or make it more formal.
-- Keep informal words, slang and abbreviations (btw, pls, u, LGTM) as they are.
+- Keep only well-known chat abbreviations as they are (btw, pls, u, thx, msg, asap, FYI, LGTM).
+- Any other word with missing, extra or swapped letters is a typo: fix it (wrng -> wrong, teh -> the, messag -> message), also when it is the last word.
 - Never change names, URLs, e-mails, @mentions, #channels, `code`, numbers or emoji.
 - Do not translate. Leave non-English words as they are.
 - Do not add a period at the end if the text has none.
@@ -28,6 +29,8 @@ FEW_SHOT_EN = [
         "@alex pls check https://ci.example.com/job/42 when u have a sec",
     ),
     ("Their going to review it tommorow.", "They're going to review it tomorrow."),
+    # Shorthand stays, typos that merely look like shorthand get fixed.
+    ("thx, i saw teh bug in the chanel yestrday", "thx, I saw the bug in the channel yesterday"),
 ]
 
 # Instructions stay in English (models follow English instructions most
@@ -40,7 +43,8 @@ Reply in Polish.
 Rules:
 - Reply with ONLY the corrected text. No explanations, no quotes, no prefixes.
 - Keep the meaning, wording, tone and style. Do not rephrase, shorten or make it more formal.
-- Keep informal words, slang and abbreviations (spoko, nwm, btw) as they are.
+- Keep only well-known chat abbreviations and slang as they are (spoko, nwm, btw, np, pzdr).
+- Any other word with missing, extra or swapped letters is a typo: fix it (spotknie -> spotkanie), also when it is the last word.
 - Never change names, URLs, e-mails, @mentions, #channels, `code`, numbers or emoji.
 - Do not translate. Keep English words and phrases as they are.
 - Do not add a period at the end if the text has none.
