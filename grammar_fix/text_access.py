@@ -39,11 +39,14 @@ _MODIFIER_MASK = (
     | Quartz.kCGEventFlagMaskShift
 )
 _SECURE_ROLES = {"AXSecureTextField"}
-# Terminals expose the whole scrollback (hosts, keys, tokens) as a text area, and
-# pasting into them can run commands: never read or write there.
+# Terminals and code editors: they expose whole scrollbacks or source files
+# (hosts, keys, tokens) as a text area, and pasting there can run commands or
+# corrupt code. Never read or write in them.
 _EXCLUDED_BUNDLES = {
     "com.apple.Terminal": "Terminal",
     "com.googlecode.iterm2": "iTerm2",
+    "com.microsoft.VSCode": "VS Code",
+    "com.microsoft.VSCodeInsiders": "VS Code Insiders",
 }
 # Clipboard flavours that mean the copied content holds more than plain text;
 # re-pasting plain text over it would drop the images.
@@ -214,7 +217,7 @@ def capture() -> Target:
         raise TextAccessError("No target app in focus")
     excluded = _EXCLUDED_BUNDLES.get(_frontmost_bundle_id())
     if excluded:
-        raise TextAccessError(f"{excluded}: terminals are excluded, nothing read")
+        raise TextAccessError(f"{excluded}: excluded app (terminal or code editor), nothing read")
 
     element = _focused_element(pid)
     if element is not None:

@@ -41,6 +41,7 @@ after:   Nie wiem, czy zdążę na spotkanie.
 ### Safety guards
 
 - **Password fields** (`AXSecureTextField`) are never read.
+- **Terminals and code editors** (Terminal, iTerm2, VS Code) are never read or written: they expose whole scrollbacks or source files, and a paste there could run a command or break code.
 - **Rich-text fields with mentions or attachments** are not replaced as a whole. You are asked to select the plain text instead, so mentions are not destroyed.
 - **Nothing is replaced if things moved on** — if you switch apps or keep typing while the model works.
 - **Fields over `max_chars`** are skipped.
