@@ -21,6 +21,7 @@ from PyObjCTools import AppHelper
 from . import lang, text_access
 from .config import Config, Hotkey, load_config, parse_hotkey
 from .core import correct_text
+from .hud import Hud
 from .ollama_client import OllamaClient, OllamaError
 from .prompts import LANGUAGES
 from .text_access import TextAccessError
@@ -105,6 +106,7 @@ class GrammarFixApp(rumps.App):
         self.hotkey = parse_hotkey(cfg.hotkey)
         self.client = OllamaClient(cfg.ollama_url, cfg.model, cfg.timeout_s, cfg.keep_alive)
         self._busy = threading.Lock()
+        self.hud = Hud()
 
         self.status_item = rumps.MenuItem("Starting…")
         self.model_menu = rumps.MenuItem("Model")
@@ -134,6 +136,22 @@ class GrammarFixApp(rumps.App):
                 AppHelper.callLater(RESULT_ICON_SECONDS, self._reset_icon)
 
         self._ui(update)
+
+    def _warn(self, message: str) -> None:
+        """A requested fix did not happen: beep, ⚠ in the menu bar and a HUD by the text.
+
+        Called from the worker thread: the AX lookup of the caret happens here,
+        so a slow app never blocks the main thread.
+        """
+        anchor, kind = text_access.hud_anchor()
+        log.debug("  HUD anchor: %s %s", kind, anchor or "")
+
+        def show():
+            NSBeep()
+            self.hud.show(f"{ICON_WARN} {message}", anchor, kind)
+
+        self._ui(show)
+        self._set_status(ICON_WARN, message, reset=True)
 
     def _reset_icon(self) -> None:
         if not self._busy.locked():
@@ -232,8 +250,7 @@ class GrammarFixApp(rumps.App):
             if result.text == target.text:
                 if result.chunks and not result.languages:  # nothing was in an enabled language
                     log.info("%s | %s | not corrected", where, counts)
-                    self._set_status(ICON_WARN, f"Language not enabled ({'/'.join(self.cfg.languages)} only)",
-                                     reset=True)
+                    self._warn(f"Language not enabled ({'/'.join(self.cfg.languages)} only)")
                     return
                 log.info("%s | %s | no issues | model %.2f s", where, counts, model_s)
                 self._set_status(ICON_OK, "No issues found", reset=True)
@@ -244,12 +261,10 @@ class GrammarFixApp(rumps.App):
             self._set_status(ICON_OK, f"Fixed {result.changed_count} fragment(s)", reset=True)
         except (TextAccessError, OllamaError) as e:
             log.warning("%s | %s", where, e)
-            self._ui(NSBeep)
-            self._set_status(ICON_WARN, str(e), reset=True)
+            self._warn(str(e))
         except Exception as e:
             log.exception("%s | unexpected error", where)
-            self._ui(NSBeep)
-            self._set_status(ICON_WARN, f"Error: {e}", reset=True)
+            self._warn(f"Error: {e}")
         finally:
             self._busy.release()
 
