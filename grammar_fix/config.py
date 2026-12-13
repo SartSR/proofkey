@@ -17,6 +17,7 @@ class Config:
     timeout_s: float = 60.0
     keep_alive: str = "30m"
     hotkey: str = "ctrl+alt+g"
+    translate_hotkey: str = "ctrl+alt+t"
     max_chars: int = 8000
     max_workers: int = 4
     languages: tuple[str, ...] = ("en", "pl")  # languages to correct; others are left untouched
@@ -34,6 +35,7 @@ def load_config(path: str | Path | None = None) -> Config:
     cfg.timeout_s = float(ollama.get("timeout_s", cfg.timeout_s))
     cfg.keep_alive = str(ollama.get("keep_alive", cfg.keep_alive))
     cfg.hotkey = data.get("hotkey", {}).get("combo", cfg.hotkey)
+    cfg.translate_hotkey = data.get("hotkey", {}).get("translate", cfg.translate_hotkey)
     corr = data.get("correction", {})
     cfg.max_chars = int(corr.get("max_chars", cfg.max_chars))
     cfg.max_workers = int(corr.get("max_workers", cfg.max_workers))

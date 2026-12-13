@@ -71,17 +71,33 @@ class OllamaClient:
         self._request("POST", "/api/chat", {"model": self.model, "messages": [], "keep_alive": self.keep_alive})
 
     def correct(self, text: str, lang: str = "en") -> str:
+        return self._chat(build_messages(text, lang), len(text) // 2 + 64)
+
+    def translate(self, text: str) -> str:
+        messages = [
+            {"role": "system", "content": "Translate the selected text into Ukrainian. Return only the translation."},
+            {"role": "user", "content": text},
+        ]
+        try:
+            result = self._chat(messages, len(text) * 2 + 64).strip()
+        except ChunkRejected as e:
+            raise OllamaError("Translation was truncated") from e
+        if not result:
+            raise OllamaError("Ollama returned an empty translation")
+        return result
+
+    def _chat(self, messages: list[dict], token_limit: int) -> str:
         model = self.model  # read once: the menu may switch models concurrently
         payload = {
             "model": model,
-            "messages": build_messages(text, lang),
+            "messages": messages,
             "stream": False,
             "keep_alive": self.keep_alive,
             "options": {
                 "temperature": 0,
                 # English is ~4 chars/token; output ~= input. Generous cap, but a
                 # runaway generation cannot block the hotkey for long.
-                "num_predict": len(text) // 2 + 64,
+                "num_predict": token_limit,
             },
         }
         if model not in self._no_think_field:

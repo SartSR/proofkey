@@ -14,14 +14,15 @@ import threading
 import time
 from collections.abc import Callable
 
+import objc
 import rumps
 from AppKit import NSApplication, NSApplicationActivationPolicyAccessory, NSBeep
 from PyObjCTools import AppHelper
 
-from . import lang, text_access
+from . import lang, spelling, text_access
 from .config import Config, Hotkey, load_config, parse_hotkey
 from .core import correct_text
-from .hud import Hud
+from .hud import Hud, Underlines
 from .ollama_client import OllamaClient, OllamaError
 from .prompts import LANGUAGES
 from .text_access import TextAccessError
@@ -64,12 +65,24 @@ def _fourcc(code: str) -> int:
     return int.from_bytes(code.encode("ascii"), "big")
 
 
-class GlobalHotKey:
-    def __init__(self, hotkey: Hotkey, callback: Callable[[], None]):
-        def handler(_call_ref, _event, _user_data):
+_carbon.GetEventParameter.argtypes = [
+    ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p,
+    ctypes.c_uint32, ctypes.c_void_p, ctypes.c_void_p,
+]
+_carbon.GetEventParameter.restype = ctypes.c_int32
+
+
+class GlobalHotKeys:
+    def __init__(self, bindings: list[tuple[Hotkey, Callable[[], None]]]):
+        def handler(_call_ref, event, _user_data):
+            key = _EventHotKeyID()
+            status = _carbon.GetEventParameter(event, _fourcc("----"), _fourcc("hkid"), None,
+                                               ctypes.sizeof(key), None, ctypes.byref(key))
+            if status or key.signature != _fourcc("GFIX") or not 1 <= key.id <= len(bindings):
+                return -9874  # eventNotHandledErr
             try:
-                callback()
-            except Exception:  # never let an exception cross the C boundary
+                bindings[key.id - 1][1]()
+            except Exception:
                 log.exception("Hotkey callback failed")
             return 0
 
@@ -82,13 +95,16 @@ class GlobalHotKey:
         )
         if status != 0:
             raise RuntimeError(f"InstallEventHandler failed: {status}")
-        self._hotkey_ref = ctypes.c_void_p()
-        status = _carbon.RegisterEventHotKey(
-            hotkey.keycode, hotkey.modifiers, _EventHotKeyID(_fourcc("GFIX"), 1),
-            target, 0, ctypes.byref(self._hotkey_ref),
-        )
-        if status != 0:
-            raise RuntimeError(f"Hotkey {hotkey.label} is taken by another app (status {status})")
+        self._hotkey_refs = []
+        for key_id, (hotkey, _) in enumerate(bindings, 1):
+            ref = ctypes.c_void_p()
+            status = _carbon.RegisterEventHotKey(
+                hotkey.keycode, hotkey.modifiers, _EventHotKeyID(_fourcc("GFIX"), key_id),
+                target, 0, ctypes.byref(ref),
+            )
+            if status:
+                raise RuntimeError(f"Hotkey {hotkey.label} is taken by another app (status {status})")
+            self._hotkey_refs.append(ref)
 
 
 # ------------------------------------------------------------------ the app
@@ -104,15 +120,21 @@ class GrammarFixApp(rumps.App):
             )
         self.cfg = cfg
         self.hotkey = parse_hotkey(cfg.hotkey)
+        translate_key = parse_hotkey(cfg.translate_hotkey)
         self.client = OllamaClient(cfg.ollama_url, cfg.model, cfg.timeout_s, cfg.keep_alive)
         self._busy = threading.Lock()
         self.hud = Hud()
+        self.underlines = Underlines()
+        self.live_underlines = Underlines()
+        self._hotkey_field = None
 
         self.status_item = rumps.MenuItem("Starting…")
         self.model_menu = rumps.MenuItem("Model")
         self.model_menu.add(rumps.MenuItem(cfg.model))
         self.menu = [
             rumps.MenuItem(f"Fix text   {self.hotkey.label}", callback=lambda _: self.trigger()),
+            rumps.MenuItem(f"Translate to Ukrainian   {translate_key.label}", callback=lambda _: self.trigger(translate=True)),
+            rumps.MenuItem("Underline typos", callback=lambda _: self._underline_typos()),
             self.model_menu,
             None,
             self.status_item,
@@ -120,9 +142,10 @@ class GrammarFixApp(rumps.App):
             None,
             rumps.MenuItem("Quit", callback=lambda _: rumps.quit_application()),
         ]
-        self._hotkey = GlobalHotKey(self.hotkey, self.trigger)
+        self._hotkeys = GlobalHotKeys([(self.hotkey, self.trigger), (translate_key, lambda: self.trigger(translate=True))])
         log.info("Hotkey %s registered", self.hotkey.label)
         threading.Thread(target=self._startup, daemon=True).start()
+        threading.Thread(target=self._watch_spelling, daemon=True).start()
 
     # ---------------------------------------------------------------- ui
     def _ui(self, fn: Callable, *args) -> None:
@@ -215,11 +238,116 @@ class GrammarFixApp(rumps.App):
         threading.Thread(target=self._warm_up, args=(item.title,), daemon=True).start()
 
     # ------------------------------------------------------------ action
-    def trigger(self) -> None:
+    def _underline_bounds(self, target, positions, details):
+        rects = text_access.underline_rects(target, positions, details)
+        if (target.app_name == "Slack" and not rects and details
+                and "word bounds too wide; no precise caret bounds" in details):
+            self._hotkey_field = (target.pid, target.element)
+            raise TextAccessError("Slack: hotkey only for this field")
+        return rects
+
+    def _watch_spelling(self) -> None:
+        checked = None
+        ranges = []
+        visible = []
+        diagnostic_apps = ("Mail", "Slack")
+        last_status = None
+        while True:
+            time.sleep(0.4)
+            rects = []
+            status = None
+            with objc.autorelease_pool():
+                try:
+                    if text_access.is_trusted() and not self._busy.locked():
+                        target = text_access.capture(for_underlines=True, hotkey_field=self._hotkey_field)
+                        caret = text_access.caret_offset(target)
+                        if target.app_name in diagnostic_apps:
+                            if caret is None:
+                                status = (target.app_name, "no insertion point")
+                            elif len(target.text) > self.cfg.max_chars:
+                                status = (target.app_name, "field exceeds max_chars")
+                        if caret is not None and len(target.text) <= self.cfg.max_chars:
+                            text, start, shift = spelling.completed_text(target.text, caret)
+                            if text != checked:
+                                ranges = spelling.misspellings(text, self.cfg.languages)
+                                checked = text
+                            positions = [(pos + shift if pos > start else pos, size)
+                                         for pos, size in ranges]
+                            if positions:
+                                details = set() if target.app_name == "Slack" else None
+                                rects = self._underline_bounds(target, positions, details)
+                                if target.app_name in diagnostic_apps and not rects:
+                                    reason = ", ".join(sorted(details)) if details else "no visible word bounds"
+                                    status = (target.app_name, reason)
+                            elif target.app_name in diagnostic_apps:
+                                status = (target.app_name, "no spelling ranges for completed text")
+                except TextAccessError as e:
+                    name, _, reason = str(e).partition(": ")
+                    if name in diagnostic_apps:
+                        status = (name, reason)
+                    checked = None
+                except Exception:
+                    log.debug("Live spelling check failed", exc_info=True)
+                if status != last_status:
+                    if status:
+                        log.debug("%s | live spelling | %s", *status)
+                    last_status = status
+                if rects != visible:
+                    if rects:
+                        log.debug("%s | live spelling | %d visible underline(s)", target.app_name, len(rects))
+                    else:
+                        log.debug("Live spelling | underlines cleared")
+                    self._ui(self.live_underlines.draw, rects)
+                    visible = rects
+
+    def _underline_typos(self) -> None:
+        self.underlines.hide()
+        try:
+            target = text_access.capture(for_underlines=True, hotkey_field=self._hotkey_field)
+            if len(target.text) > self.cfg.max_chars:
+                raise TextAccessError(f"Text is longer than {self.cfg.max_chars} chars: skipped")
+            ranges = spelling.misspellings(target.text, self.cfg.languages)
+            if not ranges:
+                self._set_status(ICON_OK, "No spelling issues found", reset=True)
+                return
+            def bounds():
+                try:
+                    return self._underline_bounds(target, ranges, set() if target.app_name == "Slack" else None)
+                except TextAccessError as e:
+                    self._set_status(ICON_WARN, str(e), reset=True)
+                    return []
+
+            if not self.underlines.show(bounds):
+                if self._hotkey_field != (target.pid, target.element):
+                    raise TextAccessError("No visible word bounds available")
+        except TextAccessError as e:
+            self._set_status(ICON_WARN, str(e), reset=True)
+
+    def trigger(self, *, translate: bool = False) -> None:
         if not self._busy.acquire(blocking=False):
             return  # a correction is already running
         self.title = ICON_BUSY
-        threading.Thread(target=self._run_fix, daemon=True).start()
+        threading.Thread(target=self._run_translation if translate else self._run_fix, daemon=True).start()
+
+    def _run_translation(self) -> None:
+        try:
+            target = text_access.capture(selection_only=True)
+            if len(target.text) > self.cfg.max_chars:
+                raise TextAccessError("Selection is too long to translate")
+            result = self.client.translate(target.text)
+            anchor, kind = text_access.translation_anchor(target)
+            log.debug("%s | translation | selection via %s | HUD at %s", target.app_name,
+                      "clipboard" if target.copied_selection else "AX", kind)
+            self._ui(self.hud.show, result, anchor, kind, 6.0)
+            self._set_status(ICON_OK, "Translated to Ukrainian", reset=True)
+        except (TextAccessError, OllamaError) as e:
+            log.debug("Translation skipped: %s", e)
+            self._set_status(ICON_WARN, str(e), reset=True)
+        except Exception:
+            log.exception("Translation failed")
+            self._set_status(ICON_WARN, "Translation failed", reset=True)
+        finally:
+            self._busy.release()
 
     def _run_fix(self) -> None:
         started = time.perf_counter()

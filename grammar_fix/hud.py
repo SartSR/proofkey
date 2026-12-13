@@ -10,6 +10,7 @@ AppKit: call show() on the main thread only.
 
 from __future__ import annotations
 
+import time
 from typing import Any
 
 from AppKit import (
@@ -128,6 +129,8 @@ def _place(width: float, height: float, anchor: tuple | None, kind: str) -> Any:
         bottom, top = primary_height - ay - ah, primary_height - ay
         if kind == "caret":
             x, y = ax + aw + _GAP, top + _GAP
+        elif kind == "selection":
+            x, y = ax + (aw - width) / 2, top + _GAP
         elif kind == "field":
             x, y = ax, top + _GAP
         else:  # window
@@ -145,3 +148,53 @@ def _clamp_to_screen(x: float, y: float, width: float, height: float) -> Any:
     x = min(max(x, left), right - width)
     y = min(max(y, bottom), top - height)
     return NSMakeRect(x, y, width, height)
+
+
+class Underlines:
+    """Temporary click-through marks. Drop them when their field or geometry changes."""
+
+    def __init__(self) -> None:
+        self._panels = []
+        self._generation = 0
+
+    def hide(self) -> None:
+        self._generation += 1
+        for panel in self._panels:
+            panel.orderOut_(None)
+        self._panels.clear()
+
+    def show(self, bounds) -> bool:
+        rects = bounds()
+        if not rects:
+            return False
+        self.draw(rects)
+
+        generation = self._generation
+        deadline = time.monotonic() + SHOW_SECONDS
+
+        def check():
+            if generation != self._generation:
+                return
+            if time.monotonic() >= deadline or bounds() != rects:
+                self.hide()
+            else:
+                AppHelper.callLater(0.2, check)
+
+        AppHelper.callLater(0.2, check)
+        return True
+
+    def draw(self, rects) -> None:
+        self.hide()
+        primary_height = NSScreen.screens()[0].frame().size.height
+        for x, y, width, height in rects:
+            frame = NSMakeRect(x, primary_height - y - height, width, 2)
+            panel = NSPanel.alloc().initWithContentRect_styleMask_backing_defer_(
+                frame, NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel,
+                NSBackingStoreBuffered, False)
+            panel.setLevel_(NSStatusWindowLevel)
+            panel.setHasShadow_(False)
+            panel.setIgnoresMouseEvents_(True)
+            panel.setHidesOnDeactivate_(False)
+            panel.setBackgroundColor_(NSColor.systemRedColor())
+            panel.orderFrontRegardless()
+            self._panels.append(panel)

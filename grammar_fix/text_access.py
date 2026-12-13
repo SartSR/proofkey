@@ -65,6 +65,8 @@ class Target:
     text: str
     whole_field: bool  # True: replace the whole field; False: only the selection
     app_name: str = ""
+    marker_start: int | None = None
+    copied_selection: bool = False
 
     @property
     def via(self) -> str:
@@ -89,6 +91,28 @@ def is_trusted(prompt: bool = False) -> bool:
 def _ax_get(element: Any, attribute: str) -> Any:
     err, value = AS.AXUIElementCopyAttributeValue(element, attribute, None)
     return value if err == AS.kAXErrorSuccess else None
+
+
+def _ax_parameter(element: Any, attribute: str, argument: Any) -> Any:
+    err, value = AS.AXUIElementCopyParameterizedAttributeValue(element, attribute, argument, None)
+    return value if err == AS.kAXErrorSuccess else None
+
+
+def _marker_text(element: Any) -> tuple[str, int] | None:
+    """Read the focused editor and its starting index through AX text markers."""
+    if _ax_get(element, "AXSelectedTextMarkerRange") is None:
+        return None
+    span = _ax_parameter(element, "AXTextMarkerRangeForUIElement", element)
+    if span is None:
+        return None
+    start = AS.AXTextMarkerRangeCopyStartMarker(span)
+    index = _ax_parameter(element, "AXIndexForTextMarker", start)
+    if index is None or index < 0:
+        return None
+    text = _ax_parameter(element, "AXStringForTextMarkerRange", span)
+    if isinstance(text, str) and text.strip():
+        return str(text), int(index)
+    return None
 
 
 def _frontmost_pid() -> int:
@@ -208,9 +232,11 @@ class _Clipboard:
 # ---------------------------------------------------------------------- public
 
 
-def capture() -> Target:
+def capture(*, for_underlines: bool = False, hotkey_field: tuple | None = None,
+            selection_only: bool = False) -> Target:
     """Grab the text to correct from the focused field of the frontmost app."""
-    _wait_modifiers_released()
+    if not for_underlines:
+        _wait_modifiers_released()
     pid = _frontmost_pid()
     name = _frontmost_name()
     if pid <= 0 or pid == os.getpid():
@@ -221,11 +247,29 @@ def capture() -> Target:
 
     element = _focused_element(pid)
     if element is not None:
+        if for_underlines and hotkey_field == (pid, element):
+            raise TextAccessError(f"{name}: hotkey only for this field")
         if _is_secure(element):
             raise TextAccessError(f"{name}: password field, skipped")
-        selected = _ax_get(element, AS.kAXSelectedTextAttribute)
+        if for_underlines:
+            value = _ax_get(element, AS.kAXValueAttribute)
+            if isinstance(value, str) and value.strip():
+                return Target(pid, element, str(value), whole_field=True, app_name=name)
+            if _frontmost_bundle_id() == "com.apple.mail":
+                content = _marker_text(element)
+                if content is not None:
+                    text, start = content
+                    return Target(pid, element, text, whole_field=True, app_name=name, marker_start=start)
+            raise TextAccessError(f"{name}: no accessible text to underline")
+        selected = _selected_text(element) if selection_only else _ax_get(element, AS.kAXSelectedTextAttribute)
         if isinstance(selected, str) and selected.strip():
             return Target(pid, element, str(selected), whole_field=False, app_name=name)
+        if selection_only:
+            if name == "Slack" and _frontmost_pid() == pid and _focused_element(pid) == element:
+                selected = _copy_word_selection()
+                if selected:
+                    return Target(pid, element, selected, whole_field=False, app_name=name, copied_selection=True)
+            raise TextAccessError("Select a word to translate")
         value = _ax_get(element, AS.kAXValueAttribute)
         if isinstance(value, str):
             if not value.strip():
@@ -242,6 +286,10 @@ def capture() -> Target:
         role = _ax_get(element, AS.kAXRoleAttribute)
         raise TextAccessError(f"{name}: focused element ({role}) is not a text field")
 
+    if selection_only:
+        raise TextAccessError("No accessible selection to translate")
+    if for_underlines:
+        raise TextAccessError(f"{name}: no accessible field to underline")
     return _capture_via_clipboard(pid, name)
 
 
@@ -354,6 +402,53 @@ def hud_anchor() -> tuple[Rect | None, str]:
     return None, "mouse"
 
 
+def _copy_word_selection() -> str | None:
+    clipboard = _Clipboard()
+    clipboard.save()
+    try:
+        text = clipboard.copy_selection()
+        if text and text.strip() and not clipboard.copied_media:
+            return str(text)
+    finally:
+        clipboard.restore()
+    return None
+
+
+def _selected_text(element: Any) -> str | None:
+    text = _ax_get(element, AS.kAXSelectedTextAttribute)
+    if isinstance(text, str) and text.strip():
+        return text
+    span = _ax_get(element, "AXSelectedTextMarkerRange")
+    if span is not None:
+        return _ax_parameter(element, "AXStringForTextMarkerRange", span)
+    return None
+
+
+def translation_anchor(target: Target) -> tuple[Rect, str]:
+    element = target.element
+    if _frontmost_pid() != target.pid or _focused_element(target.pid) != element or _is_secure(element):
+        raise TextAccessError("Focused field changed while translating")
+    selected = _selected_text(element)
+    if not selected and target.copied_selection:
+        selected = _copy_word_selection()
+    if selected != target.text:
+        raise TextAccessError("Selection changed while translating")
+    frame = _ax_frame(element)
+    for attribute, query in (("AXSelectedTextRange", "AXBoundsForRange"),
+                             ("AXSelectedTextMarkerRange", "AXBoundsForTextMarkerRange")):
+        span = _ax_get(element, attribute)
+        if span is None:
+            continue
+        bounds = _ax_parameter(element, query, span)
+        rect = _ax_numbers(bounds, _AX_RECT, 4)
+        if _usable(rect) and rect[2] <= rect[3] * len(target.text.strip()):
+            if not _usable(frame) or (rect[2] < frame[2] - 2 and _visible_word_rect(bounds, frame, None, query)):
+                return tuple(rect), "selection"
+    if _usable(frame):
+        return frame, "field"
+    raise TextAccessError("No screen position available for the selection or field")
+
+
 def _element_pid(element: Any) -> int:
     err, pid = AS.AXUIElementGetPid(element, None)
     return int(pid) if err == AS.kAXErrorSuccess else -1
@@ -403,3 +498,169 @@ def _usable(rect: Any, allow_zero_width: bool = False) -> bool:
     if x == 0 and y == 0 and w == 0 and h == 0:
         return False  # "unknown" in many apps
     return h > 0 and (w > 0 or allow_zero_width)  # a caret is 0 wide
+
+
+def underline_rects(target: Target, ranges: list[tuple[int, int]], details: set[str] | None = None) -> list[Rect]:
+    """Screen bounds for visible misspellings in the original, still-focused field."""
+    if _frontmost_pid() != target.pid or _focused_element(target.pid) != target.element:
+        if details is not None:
+            details.add("focused element changed")
+        return []
+    if target.marker_start is not None:
+        if _marker_text(target.element) != (target.text, target.marker_start):
+            return []
+    elif _current_text(target) != target.text:
+        if details is not None:
+            details.add("field text changed")
+        return []
+    frame = _ax_frame(target.element)
+    if not _usable(frame):
+        if details is not None:
+            details.add("field frame unavailable")
+        return []
+    slack_ranges = []
+    rects = []
+    for location, length in ranges:
+        if target.marker_start is None:
+            value = AS.AXValueCreate(AS.kAXValueCFRangeType, (location, length))
+            bounds = _ax_parameter(target.element, "AXBoundsForRange", value)
+            rect = _visible_word_rect(bounds, frame, details, "AXBoundsForRange")
+            if rect and target.app_name == "Slack":
+                def caret_bounds(index):
+                    caret = AS.AXValueCreate(AS.kAXValueCFRangeType, (index, 0))
+                    return _ax_parameter(target.element, "AXBoundsForRange", caret)
+
+                rect = _slack_word_geometry(rect, frame, length, caret_bounds, location, location + length, details)
+            if rect:
+                rects.append(rect)
+            elif target.app_name == "Slack":
+                slack_ranges.append((location, length))
+            continue
+        index = target.marker_start + location
+        start = _ax_parameter(target.element, "AXTextMarkerForIndex", index)
+        end = _ax_parameter(target.element, "AXTextMarkerForIndex", index + length)
+        if start is None or end is None:
+            if details is not None:
+                details.add("AXTextMarkerForIndex unavailable")
+            continue
+        span = AS.AXTextMarkerRangeCreate(None, start, end)
+        word = target.text.encode("utf-16-le")[2 * location:2 * (location + length)]
+        if _ax_parameter(target.element, "AXStringForTextMarkerRange", span) != word.decode("utf-16-le"):
+            if details is not None:
+                details.add("marker word mismatch")
+            continue
+        bounds = _ax_parameter(target.element, "AXBoundsForTextMarkerRange", span)
+        rect = _visible_word_rect(bounds, frame, details, "AXBoundsForTextMarkerRange")
+        if rect:
+            rects.append(rect)
+    if slack_ranges:
+        rects.extend(_slack_word_rects(target, slack_ranges, frame, details))
+    return rects
+
+
+def _slack_word_rects(target: Target, ranges: list[tuple[int, int]], frame: Rect,
+                      details: set[str] | None) -> list[Rect]:
+    """Navigate from the editor's own marker. Chromium indices can refer to the document."""
+    element = target.element
+    field = _ax_parameter(element, "AXTextMarkerRangeForUIElement", element)
+    if field is None:
+        if details is not None:
+            details.add("AXTextMarkerRangeForUIElement unavailable")
+        return []
+    origin = AS.AXTextMarkerRangeCopyStartMarker(field)
+    cursor = origin
+    text = target.text.replace("\u00a0", " ").encode("utf-16-le")
+    words = {pos + size: text[2 * pos:2 * (pos + size)] for pos, size in ranges}
+    last = max(words)
+    offset = 0
+    rects = []
+    while offset < last:
+        cursor = _ax_parameter(element, "AXNextWordEndTextMarkerForTextMarker", cursor)
+        if cursor is None:
+            break
+        prefix_span = AS.AXTextMarkerRangeCreate(None, origin, cursor)
+        prefix = _ax_parameter(element, "AXStringForTextMarkerRange", prefix_span)
+        if not isinstance(prefix, str):
+            break
+        raw = prefix.replace("\u00a0", " ").encode("utf-16-le")
+        end = len(raw) // 2
+        if end <= offset or not text.startswith(raw):
+            break
+        offset = end
+        if end not in words:
+            continue
+        start = _ax_parameter(element, "AXPreviousWordStartTextMarkerForTextMarker", cursor)
+        if start is None:
+            continue
+        span = AS.AXTextMarkerRangeCreate(None, start, cursor)
+        if _ax_parameter(element, "AXStringForTextMarkerRange", span) != words[end].decode("utf-16-le"):
+            continue
+        bounds = _ax_parameter(element, "AXBoundsForTextMarkerRange", span)
+        rect = _visible_word_rect(bounds, frame, details, "AXBoundsForTextMarkerRange")
+        if rect:
+            def caret_bounds(marker):
+                caret = AS.AXTextMarkerRangeCreate(None, marker, marker)
+                return _ax_parameter(element, "AXBoundsForTextMarkerRange", caret)
+
+            rect = _slack_word_geometry(rect, frame, len(words[end]) // 2, caret_bounds, start, cursor, details)
+        if rect:
+            rects.append(rect)
+    if not rects and details is not None:
+        details.add("no matching visible field-relative word range")
+    return rects
+
+
+def _slack_word_geometry(rect, frame, length, caret_bounds, start, end, details) -> Rect | None:
+    """Chromium may return the entire editor or line for a short word."""
+    _, _, width, height = rect
+    if width < frame[2] - 2 and width <= height * length:
+        return rect
+    # Ask for the two insertion points without moving the actual cursor.
+    first = _ax_numbers(caret_bounds(start), _AX_RECT, 4)
+    last = _ax_numbers(caret_bounds(end), _AX_RECT, 4)
+    if _usable(first, allow_zero_width=True) and _usable(last, allow_zero_width=True):
+        x1, y1, w1, h1 = first
+        x2, y2, w2, h2 = last
+        low, high = sorted((x1, x2))
+        if (w1 <= 2 and w2 <= 2 and abs(y1 - y2) <= 1 and abs(h1 - h2) <= 1
+                and 0 < high - low <= h1 * length and frame[0] <= low < high <= frame[0] + frame[2]
+                and frame[1] <= y1 and y1 + h1 <= frame[1] + frame[3]):
+            return low, y1, high - low, h1
+    if details is not None:
+        details.add("word bounds too wide; no precise caret bounds")
+    return None
+
+
+def _visible_word_rect(bounds: Any, frame: Rect, details: set[str] | None, attribute: str) -> Rect | None:
+    rect = _ax_numbers(bounds, _AX_RECT, 4)
+    if _usable(rect):
+        x, y, width, height = frame
+        left, top, w, h = rect
+        if x <= left and left + w <= x + width and y <= top and top + h <= y + height:
+            return tuple(rect)
+        if details is not None:
+            details.add(f"{attribute} outside field")
+    elif details is not None:
+        details.add(f"{attribute} empty or unavailable")
+    return None
+
+
+def caret_offset(target: Target) -> int | None:
+    """Insertion point in UTF-16 units, only for a collapsed selection."""
+    if target.marker_start is not None:
+        span = _ax_get(target.element, "AXSelectedTextMarkerRange")
+        if span is None or _ax_parameter(target.element, "AXLengthForTextMarkerRange", span) != 0:
+            return None
+        marker = AS.AXTextMarkerRangeCopyStartMarker(span)
+        index = _ax_parameter(target.element, "AXIndexForTextMarker", marker)
+        if index is not None and 0 <= index - target.marker_start <= len(target.text.encode("utf-16-le")) // 2:
+            return int(index - target.marker_start)
+        return None
+    value = _ax_get(target.element, "AXSelectedTextRange")
+    if value is not None:
+        ok, selected = AS.AXValueGetValue(value, AS.kAXValueCFRangeType, None)
+        if ok:
+            location, length = selected
+            if length == 0:
+                return location
+    return None
